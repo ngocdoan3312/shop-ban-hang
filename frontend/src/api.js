@@ -84,4 +84,15 @@ export const api = {
   updateOrderStatus: (id, status) =>
     request(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
   getStats: () => request('/orders/stats/summary'),
+
+  // Chatbot Em Thảo (Gemini + MySQL live catalog)
+  getChatStatus: () => request('/chat/status'),
+  chatWithThao: (payload) => request('/chat', { method: 'POST', body: JSON.stringify(payload) }),
+
+  // Khuyến mãi Tết 2027 · Vòng Quay Lì Xì & Voucher
+  getPromoConfig: (clientId) => request('/promo/config?client_id=' + encodeURIComponent(clientId)),
+  spinLuckyWheel: (clientId) =>
+    request('/promo/spin', { method: 'POST', body: JSON.stringify({ client_id: clientId }) }),
+  validateVoucher: (code, subtotal) =>
+    request('/promo/validate', { method: 'POST', body: JSON.stringify({ code, subtotal }) }),
 };

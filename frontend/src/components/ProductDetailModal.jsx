@@ -1,22 +1,41 @@
-import React, { useState } from 'react';
-import { X, ShoppingCart, CheckCircle2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, ShoppingBag, CheckCircle2, Truck, ShieldCheck, RotateCcw } from 'lucide-react';
 import { formatVND } from '../utils/format';
 
 export default function ProductDetailModal({ product, isAdmin, onClose, onAddToCart, onBuyNow }) {
   const [qty, setQty] = useState(1);
+
+  useEffect(() => {
+    setQty(1);
+  }, [product?.id]);
 
   if (!product) return null;
 
   const outOfStock =
     product.in_stock === false || (product.stock !== undefined && Number(product.stock) <= 0);
   const maxQty = product.stock !== undefined ? Math.max(1, Number(product.stock)) : 99;
+  const discount =
+    product.original_price && Number(product.original_price) > Number(product.price)
+      ? Math.round(
+          ((Number(product.original_price) - Number(product.price)) / Number(product.original_price)) * 100
+        )
+      : 0;
 
   return (
     <div className="overlay" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal modal-detail"
+        role="dialog"
+        aria-modal="true"
+        aria-label={product.name}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header">
-          <h2>Chi tiết sản phẩm</h2>
-          <button className="btn btn-ghost btn-icon" onClick={onClose}>
+          <div className="modal-header-kicker">
+            <span className="kicker-dot" />
+            <span>{product.category_name || 'Sản phẩm chính hãng'}</span>
+          </div>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Đóng">
             <X size={20} />
           </button>
         </div>
@@ -24,65 +43,65 @@ export default function ProductDetailModal({ product, isAdmin, onClose, onAddToC
         <div className="modal-body">
           <div className="detail-grid">
             <div className="detail-img-box">
+              {product.badge && <span className="product-badge">{product.badge}</span>}
+              {discount > 0 && <span className="discount-chip">−{discount}%</span>}
               <img src={product.image_url || '/images/product-default.svg'} alt={product.name} />
             </div>
 
-            <div>
-              <div className="product-cat" style={{ marginBottom: 8 }}>
-                {product.category_name}
-              </div>
-              <h2 style={{ margin: '0 0 12px', fontSize: '1.35rem', lineHeight: 1.3 }}>
-                {product.name}
-              </h2>
+            <div className="detail-info">
+              <h2 className="detail-title">{product.name}</h2>
 
               <div className="price-row" style={{ marginBottom: 16 }}>
-                <span className="price-current" style={{ fontSize: '1.45rem' }}>
+                <span className="price-current" style={{ fontSize: '1.65rem' }}>
                   {formatVND(product.price)}
                 </span>
-                {product.original_price && Number(product.original_price) > Number(product.price) && (
+                {discount > 0 && (
                   <span className="price-old" style={{ fontSize: '1rem' }}>
                     {formatVND(product.original_price)}
                   </span>
                 )}
               </div>
 
-              <p style={{ margin: '0 0 18px', color: 'var(--text-muted)', fontSize: '0.94rem' }}>
-                {product.description}
-              </p>
+              <p className="detail-desc">{product.description}</p>
 
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  fontSize: '0.88rem',
-                  color: outOfStock ? 'var(--danger)' : 'var(--success)',
-                  fontWeight: 600,
-                  marginBottom: 18,
-                }}
-              >
+              <div className={`detail-availability ${outOfStock ? 'out' : ''}`}>
                 <CheckCircle2 size={16} />
                 <span>
                   {outOfStock
                     ? 'Hiện tạm hết hàng'
                     : isAdmin && product.stock !== undefined
-                      ? `Còn sẵn ${product.stock} sản phẩm — Giao nhanh 2h`
-                      : 'Giao nhanh 2h · Bảo hành chính hãng 12 tháng'}
+                      ? `Còn sẵn ${product.stock} sản phẩm tại kho`
+                      : 'Sẵn hàng · Giao nhanh nội thành trong 2 giờ'}
                 </span>
               </div>
 
+              <div className="detail-perks">
+                <div>
+                  <Truck size={15} />
+                  <span>Freeship toàn quốc</span>
+                </div>
+                <div>
+                  <ShieldCheck size={15} />
+                  <span>Bảo hành 12 tháng</span>
+                </div>
+                <div>
+                  <RotateCcw size={15} />
+                  <span>Đổi mới 30 ngày</span>
+                </div>
+              </div>
+
               {!outOfStock && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 20 }}>
-                  <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>Số lượng:</span>
+                <div className="detail-qty-row">
+                  <span>Số lượng</span>
                   <div className="qty-control">
-                    <button onClick={() => setQty((q) => Math.max(1, q - 1))}>-</button>
+                    <button type="button" onClick={() => setQty((q) => Math.max(1, q - 1))}>−</button>
                     <span>{qty}</span>
-                    <button onClick={() => setQty((q) => Math.min(maxQty, q + 1))}>+</button>
+                    <button type="button" onClick={() => setQty((q) => Math.min(maxQty, q + 1))}>+</button>
                   </div>
                 </div>
               )}
 
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div className="detail-actions">
                 <button
                   className="btn btn-secondary"
                   style={{ flex: 1 }}
@@ -92,11 +111,11 @@ export default function ProductDetailModal({ product, isAdmin, onClose, onAddToC
                     onClose();
                   }}
                 >
-                  <ShoppingCart size={17} />
+                  <ShoppingBag size={16} />
                   <span>Thêm vào giỏ</span>
                 </button>
                 <button
-                  className="btn btn-primary"
+                  className="btn btn-accent"
                   style={{ flex: 1 }}
                   disabled={outOfStock}
                   onClick={() => {

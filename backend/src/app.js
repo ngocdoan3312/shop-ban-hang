@@ -3,14 +3,22 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const { testConnection } = require('./config/db');
+const { ensurePromoSchema } = require('./config/initPromoTables');
 
 const authRoutes = require('./routes/auth.routes');
 const categoryRoutes = require('./routes/category.routes');
 const productRoutes = require('./routes/product.routes');
 const cartRoutes = require('./routes/cart.routes');
 const orderRoutes = require('./routes/order.routes');
+const chatRoutes = require('./routes/chat.routes');
+const promoRoutes = require('./routes/promo.routes');
 
 const app = express();
+
+// Đảm bảo schema khuyến mãi Tết (vouchers, lucky_spins, cột voucher trên orders) tồn tại (idempotent)
+ensurePromoSchema().catch((err) => {
+  console.warn('[Promo Schema] Chưa khởi tạo được bảng khuyến mãi:', err.message);
+});
 
 app.use(
   cors({
@@ -48,6 +56,8 @@ app.use('/api/categories', categoryRoutes);
 app.use('/api/products', productRoutes);
 app.use('/api/cart', cartRoutes);
 app.use('/api/orders', orderRoutes);
+app.use('/api/chat', chatRoutes);
+app.use('/api/promo', promoRoutes);
 
 // Phục vụ bản build của Frontend nếu đã build (`frontend/dist`)
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');

@@ -1,16 +1,49 @@
+const crypto = require('crypto');
 const express = require('express');
 const { pool } = require('../config/db');
 const { requireAuth, optionalAuth, requireAdmin } = require('../middleware/auth');
+const { ensurePromoSchema } = require('../config/initPromoTables');
+const { calculateVoucherDiscount } = require('./promo.routes');
 
 const router = express.Router();
 
+const PHONE_REGEX = /^[0-9+\-\s().]{8,16}$/;
+const ALLOWED_PAYMENTS = ['cod', 'bank_transfer', 'ewallet'];
+const ALLOWED_STATUSES = ['pending', 'confirmed', 'shipping', 'completed', 'cancelled'];
+const ALLOWED_STATUS_TRANSITIONS = {
+  pending: ['confirmed', 'shipping', 'completed', 'cancelled'],
+  confirmed: ['shipping', 'completed', 'cancelled'],
+  shipping: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: [],
+};
+const STATUS_LABELS = {
+  pending: 'chờ xác nhận',
+  confirmed: 'đã xác nhận',
+  shipping: 'đang giao hàng',
+  completed: 'hoàn thành',
+  cancelled: 'đã hủy',
+};
+
+function formatVND(amount) {
+  return new Intl.NumberFormat('vi-VN').format(Number(amount || 0)) + '₫';
+}
+
 function generateOrderCode() {
   const now = new Date();
-  const y = now.getFullYear().toString().slice(-2);
+  const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
-  const rand = Math.floor(1000 + Math.random() * 9000);
-  return `AT${y}${m}${d}-${rand}`;
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `NDT-${y}${m}${d}-${rand}`;
+}
+
+function isStrictPositiveInt(value) {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    return false;
+  }
+  const num = Number(value);
+  return Number.isInteger(num) && num >= 1;
 }
 
 async function attachOrderItems(orders) {
@@ -32,91 +65,233 @@ async function attachOrderItems(orders) {
 
   return orders.map((o) => ({
     ...o,
+    total_amount: Number(o.total_amount || 0),
+    discount_amount: Number(o.discount_amount || 0),
+    voucher_code: o.voucher_code || null,
     items: map.get(o.id) || [],
   }));
 }
 
 // POST /api/orders (Guest hoặc User đã đăng nhập đều đặt hàng được)
 router.post('/', optionalAuth, async (req, res, next) => {
-  const conn = await pool.getConnection();
+  let conn;
+  let inTransaction = false;
+
   try {
+    await ensurePromoSchema();
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const {
       customer_name,
       customer_phone,
       shipping_address,
-      note = '',
+      note,
       payment_method = 'cod',
-      items = [],
-    } = req.body;
+      voucher_code,
+      items,
+    } = body;
 
-    if (!customer_name || !customer_phone || !shipping_address) {
-      return res.status(400).json({ message: 'Vui lòng điền đầy đủ họ tên, số điện thoại và địa chỉ giao hàng.' });
+    if (
+      typeof customer_name !== 'string' ||
+      typeof customer_phone !== 'string' ||
+      typeof shipping_address !== 'string'
+    ) {
+      return res.status(400).json({
+        message: 'Vui lòng điền đầy đủ họ tên, số điện thoại và địa chỉ giao hàng hợp lệ.',
+      });
     }
+
+    const cleanName = customer_name.trim();
+    const cleanPhone = customer_phone.trim();
+    const cleanAddress = shipping_address.trim();
+
+    if (!cleanName || !cleanPhone || !cleanAddress) {
+      return res.status(400).json({
+        message: 'Vui lòng điền đầy đủ họ tên, số điện thoại và địa chỉ giao hàng.',
+      });
+    }
+    if (cleanName.length > 120) {
+      return res.status(400).json({ message: 'Họ tên không được vượt quá 120 ký tự.' });
+    }
+    if (!PHONE_REGEX.test(cleanPhone)) {
+      return res.status(400).json({
+        message: 'Số điện thoại không hợp lệ (8-16 ký tự số, có thể gồm +, -, khoảng trắng).',
+      });
+    }
+    if (cleanAddress.length > 255) {
+      return res.status(400).json({ message: 'Địa chỉ giao hàng không được vượt quá 255 ký tự.' });
+    }
+
+    let cleanNote = '';
+    if (note !== undefined && note !== null) {
+      if (typeof note !== 'string') {
+        return res.status(400).json({ message: 'Ghi chú đơn hàng phải là chuỗi ký tự.' });
+      }
+      cleanNote = note.trim();
+      if (cleanNote.length > 255) {
+        return res.status(400).json({ message: 'Ghi chú không được vượt quá 255 ký tự.' });
+      }
+    }
+
+    let cleanVoucherCode = '';
+    if (voucher_code !== undefined && voucher_code !== null && voucher_code !== '') {
+      if (typeof voucher_code !== 'string') {
+        return res.status(400).json({ message: 'Mã ưu đãi phải là chuỗi ký tự.' });
+      }
+      cleanVoucherCode = voucher_code.trim().toUpperCase();
+      if (cleanVoucherCode.length > 40) {
+        return res.status(400).json({ message: 'Mã ưu đãi không hợp lệ.' });
+      }
+    }
+
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ message: 'Giỏ hàng đang trống.' });
     }
 
-    const allowedPayments = ['cod', 'bank_transfer', 'ewallet'];
-    const payment = allowedPayments.includes(payment_method) ? payment_method : 'cod';
+    // Kiểm tra và gom số lượng theo product_id, sau đó sắp xếp tăng dần để tránh deadlock
+    const qtyByProductId = new Map();
+    for (const item of items) {
+      if (!item || typeof item !== 'object') {
+        return res.status(400).json({ message: 'Dữ liệu sản phẩm trong giỏ hàng không hợp lệ.' });
+      }
+      if (!isStrictPositiveInt(item.product_id)) {
+        return res.status(400).json({ message: 'Mã sản phẩm không hợp lệ.' });
+      }
+      if (!isStrictPositiveInt(item.quantity)) {
+        return res.status(400).json({ message: 'Số lượng sản phẩm phải là số nguyên dương.' });
+      }
+      const productId = Number(item.product_id);
+      const quantity = Number(item.quantity);
+      qtyByProductId.set(productId, (qtyByProductId.get(productId) || 0) + quantity);
+    }
 
+    const sortedItems = [...qtyByProductId.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([product_id, quantity]) => ({ product_id, quantity }));
+
+    const payment = ALLOWED_PAYMENTS.includes(payment_method) ? payment_method : 'cod';
+
+    conn = await pool.getConnection();
     await conn.beginTransaction();
+    inTransaction = true;
 
-    let totalAmount = 0;
+    let subtotal = 0;
     const verifiedItems = [];
 
-    for (const item of items) {
-      const productId = Number(item.product_id);
-      const quantity = Math.max(1, Number(item.quantity) || 1);
-
+    for (const item of sortedItems) {
       const [rows] = await conn.query(
         'SELECT id, name, price, stock FROM products WHERE id = ? FOR UPDATE',
-        [productId]
+        [item.product_id]
       );
       if (rows.length === 0) {
         await conn.rollback();
-        return res.status(404).json({ message: `Sản phẩm #${productId} không tồn tại.` });
+        inTransaction = false;
+        return res.status(404).json({ message: `Sản phẩm #${item.product_id} không tồn tại.` });
       }
 
       const product = rows[0];
-      if (product.stock < quantity) {
+      if (product.stock < item.quantity) {
         await conn.rollback();
+        inTransaction = false;
         return res.status(400).json({
           message: `Sản phẩm "${product.name}" chỉ còn ${product.stock} chiếc trong kho.`,
         });
       }
 
-      const subtotal = Number(product.price) * quantity;
-      totalAmount += subtotal;
+      const lineSubtotal = Number(product.price) * item.quantity;
+      subtotal += lineSubtotal;
       verifiedItems.push({
         product_id: product.id,
         product_name: product.name,
         product_price: Number(product.price),
-        quantity,
-        subtotal,
+        quantity: item.quantity,
+        subtotal: lineSubtotal,
       });
 
-      await conn.query('UPDATE products SET stock = stock - ? WHERE id = ?', [quantity, product.id]);
+      await conn.query('UPDATE products SET stock = stock - ? WHERE id = ?', [
+        item.quantity,
+        product.id,
+      ]);
     }
 
-    const orderCode = generateOrderCode();
+    // Kiểm tra và áp dụng voucher trong cùng transaction (không tin giá giảm từ client)
+    let appliedVoucherCode = null;
+    let discountAmount = 0;
+
+    if (cleanVoucherCode) {
+      const [voucherRows] = await conn.query(
+        `SELECT *,
+           CASE WHEN expires_at IS NOT NULL AND expires_at <= NOW() THEN 1 ELSE 0 END AS is_expired
+         FROM vouchers
+         WHERE code = ?
+         FOR UPDATE`,
+        [cleanVoucherCode]
+      );
+
+      if (voucherRows.length === 0) {
+        await conn.rollback();
+        inTransaction = false;
+        return res.status(400).json({ message: `Mã ưu đãi "${cleanVoucherCode}" không tồn tại.` });
+      }
+
+      const voucher = voucherRows[0];
+      if (Number(voucher.is_expired) === 1) {
+        await conn.rollback();
+        inTransaction = false;
+        return res.status(400).json({ message: `Mã ưu đãi "${voucher.code}" đã hết hạn sử dụng.` });
+      }
+      if (Number(voucher.used_count) >= Number(voucher.max_uses)) {
+        await conn.rollback();
+        inTransaction = false;
+        return res.status(400).json({ message: `Mã ưu đãi "${voucher.code}" đã hết lượt sử dụng.` });
+      }
+      const minOrderAmount = Number(voucher.min_order_amount || 0);
+      if (subtotal < minOrderAmount) {
+        await conn.rollback();
+        inTransaction = false;
+        return res.status(400).json({
+          message: `Đơn hàng tối thiểu ${formatVND(minOrderAmount)} để áp dụng mã ${voucher.code}.`,
+        });
+      }
+
+      discountAmount = calculateVoucherDiscount(voucher, subtotal);
+      appliedVoucherCode = voucher.code;
+
+      await conn.query('UPDATE vouchers SET used_count = used_count + 1 WHERE id = ?', [voucher.id]);
+    }
+
+    const totalAmount = Math.max(0, subtotal - discountAmount);
     const userId = req.user ? req.user.id : null;
 
-    const [orderResult] = await conn.query(
-      `INSERT INTO orders (order_code, user_id, customer_name, customer_phone, shipping_address, note, payment_method, status, total_amount)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-      [
-        orderCode,
-        userId,
-        customer_name.trim(),
-        customer_phone.trim(),
-        shipping_address.trim(),
-        note.trim(),
-        payment,
-        totalAmount,
-      ]
-    );
-
-    const orderId = orderResult.insertId;
+    let orderId = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const orderCode = generateOrderCode();
+      try {
+        const [orderResult] = await conn.query(
+          `INSERT INTO orders
+             (order_code, user_id, customer_name, customer_phone, shipping_address, note, payment_method, status, total_amount, voucher_code, discount_amount)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+          [
+            orderCode,
+            userId,
+            cleanName,
+            cleanPhone,
+            cleanAddress,
+            cleanNote,
+            payment,
+            totalAmount,
+            appliedVoucherCode,
+            discountAmount,
+          ]
+        );
+        orderId = orderResult.insertId;
+        break;
+      } catch (insertErr) {
+        if (insertErr.code !== 'ER_DUP_ENTRY' || attempt === 4) {
+          throw insertErr;
+        }
+      }
+    }
 
     for (const vi of verifiedItems) {
       await conn.query(
@@ -131,6 +306,7 @@ router.post('/', optionalAuth, async (req, res, next) => {
     }
 
     await conn.commit();
+    inTransaction = false;
 
     const [createdRows] = await pool.query('SELECT * FROM orders WHERE id = ?', [orderId]);
     const [orderWithItems] = await attachOrderItems(createdRows);
@@ -140,10 +316,12 @@ router.post('/', optionalAuth, async (req, res, next) => {
       order: orderWithItems,
     });
   } catch (err) {
-    await conn.rollback();
+    if (conn && inTransaction) {
+      await conn.rollback().catch(() => {});
+    }
     return next(err);
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 });
 
@@ -224,29 +402,99 @@ router.get('/', requireAuth, requireAdmin, async (req, res, next) => {
 
 // PATCH /api/orders/:id/status (Admin cập nhật trạng thái đơn)
 router.patch('/:id/status', requireAuth, requireAdmin, async (req, res, next) => {
+  let conn;
+  let inTransaction = false;
+
   try {
-    const { status } = req.body;
-    const allowed = ['pending', 'confirmed', 'shipping', 'completed', 'cancelled'];
-    if (!allowed.includes(status)) {
+    await ensurePromoSchema();
+
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId < 1) {
+      return res.status(400).json({ message: 'Mã đơn hàng không hợp lệ.' });
+    }
+
+    const { status } = req.body || {};
+    if (typeof status !== 'string' || !ALLOWED_STATUSES.includes(status)) {
       return res.status(400).json({ message: 'Trạng thái đơn hàng không hợp lệ.' });
     }
 
-    const [result] = await pool.query('UPDATE orders SET status = ? WHERE id = ?', [
-      status,
-      Number(req.params.id),
-    ]);
-    if (result.affectedRows === 0) {
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+    inTransaction = true;
+
+    const [orderRows] = await conn.query('SELECT * FROM orders WHERE id = ? FOR UPDATE', [orderId]);
+    if (orderRows.length === 0) {
+      await conn.rollback();
+      inTransaction = false;
       return res.status(404).json({ message: 'Không tìm thấy đơn hàng.' });
     }
 
-    const [rows] = await pool.query('SELECT * FROM orders WHERE id = ?', [Number(req.params.id)]);
+    const existingOrder = orderRows[0];
+    const currentStatus = existingOrder.status;
+
+    if (currentStatus === status) {
+      await conn.commit();
+      inTransaction = false;
+      const [sameOrder] = await attachOrderItems([existingOrder]);
+      return res.json({
+        message: 'Đơn hàng đã ở trạng thái này.',
+        order: sameOrder,
+      });
+    }
+
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[currentStatus] || [];
+    if (!allowedNext.includes(status)) {
+      await conn.rollback();
+      inTransaction = false;
+      return res.status(400).json({
+        message: `Không thể chuyển đơn hàng từ trạng thái "${STATUS_LABELS[currentStatus] || currentStatus}" sang "${STATUS_LABELS[status] || status}".`,
+      });
+    }
+
+    // Khi hủy đơn: hoàn lại tồn kho và hoàn lượt sử dụng voucher (nếu có)
+    if (status === 'cancelled') {
+      const [orderItems] = await conn.query(
+        'SELECT product_id, quantity FROM order_items WHERE order_id = ? ORDER BY product_id ASC',
+        [orderId]
+      );
+
+      for (const item of orderItems) {
+        if (item.product_id !== null && item.product_id !== undefined) {
+          await conn.query('UPDATE products SET stock = stock + ? WHERE id = ?', [
+            Number(item.quantity),
+            Number(item.product_id),
+          ]);
+        }
+      }
+
+      if (existingOrder.voucher_code) {
+        await conn.query(
+          'UPDATE vouchers SET used_count = GREATEST(0, used_count - 1) WHERE code = ?',
+          [existingOrder.voucher_code]
+        );
+      }
+    }
+
+    await conn.query('UPDATE orders SET status = ? WHERE id = ?', [status, orderId]);
+    await conn.commit();
+    inTransaction = false;
+
+    const [rows] = await pool.query('SELECT * FROM orders WHERE id = ?', [orderId]);
     const [order] = await attachOrderItems(rows);
     return res.json({
-      message: 'Cập nhật trạng thái đơn hàng thành công.',
+      message:
+        status === 'cancelled'
+          ? 'Đã hủy đơn hàng, hoàn lại tồn kho và lượt sử dụng mã ưu đãi.'
+          : 'Cập nhật trạng thái đơn hàng thành công.',
       order,
     });
   } catch (err) {
+    if (conn && inTransaction) {
+      await conn.rollback().catch(() => {});
+    }
     return next(err);
+  } finally {
+    if (conn) conn.release();
   }
 });
 

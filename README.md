@@ -1,4 +1,4 @@
-# AuraTech Store — Web Bán Hàng Fullstack (React + Node.js + MySQL)
+# NDTech — Web Bán Hàng Fullstack (React + Node.js + MySQL)
 
 Dự án web bán hàng hoàn chỉnh gồm **Frontend (React + Vite)**, **Backend (Node.js + Express)** và **Database (MySQL)**.
 

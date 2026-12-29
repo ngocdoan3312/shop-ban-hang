@@ -1,12 +1,14 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Search,
-  ShoppingCart,
+  ShoppingBag,
   User,
   ShieldCheck,
   Package,
   LogOut,
-  Zap,
+  X,
+  ArrowUpRight,
+  Gift,
 } from 'lucide-react';
 
 export default function Navbar({
@@ -14,38 +16,62 @@ export default function Navbar({
   onSearchChange,
   cartCount,
   onOpenCart,
+  onOpenWheel,
+  remainingSpins = 0,
   user,
   onOpenAuth,
   onLogout,
   activeView,
   onNavigate,
 }) {
+  const [scrolled, setScrolled] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 24);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   return (
-    <header className="navbar">
+    <header className={`navbar ${scrolled ? 'scrolled' : ''}`}>
       <div className="container navbar-inner">
-        <button className="brand" onClick={() => onNavigate('shop')}>
-          <span className="brand-icon">
-            <Zap size={20} />
+        <button className="brand" onClick={() => onNavigate('shop')} aria-label="NDTech Trang chủ">
+          <span className="brand-mark" aria-hidden="true">
+            <span className="brand-mark-dot" />
           </span>
-          <span>AuraTech</span>
+          <span className="brand-wordmark">
+            ND<span className="brand-wordmark-thin">Tech</span>
+          </span>
         </button>
 
         {activeView === 'shop' && (
           <div className="search-box">
-            <Search size={18} className="search-icon" />
+            <Search size={17} className="search-icon" />
             <input
               type="text"
               value={search}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Tìm laptop, tai nghe, bàn phím cơ, màn hình..."
+              placeholder="Tìm iPhone 16, MacBook M4, Sony XM5, màn hình 4K..."
             />
+            {search && (
+              <button
+                type="button"
+                className="search-clear"
+                onClick={() => onSearchChange('')}
+                aria-label="Xóa từ khóa"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
         )}
 
         <div className="nav-actions" style={{ marginLeft: activeView !== 'shop' ? 'auto' : 0 }}>
           {activeView !== 'shop' && (
             <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('shop')}>
-              Cửa hàng
+              <span>Cửa hàng</span>
+              <ArrowUpRight size={14} />
             </button>
           )}
 
@@ -54,7 +80,7 @@ export default function Navbar({
               className={`btn btn-sm ${activeView === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => onNavigate('admin')}
             >
-              <ShieldCheck size={16} />
+              <ShieldCheck size={15} />
               <span>Quản trị</span>
             </button>
           )}
@@ -65,38 +91,45 @@ export default function Navbar({
               onClick={() => onNavigate('orders')}
               title="Đơn hàng của tôi"
             >
-              <Package size={16} />
+              <Package size={15} />
               <span>Đơn hàng</span>
             </button>
           )}
 
-          <button className="btn btn-secondary btn-icon cart-btn" onClick={onOpenCart} title="Giỏ hàng">
-            <ShoppingCart size={18} />
-            {cartCount > 0 && <span className="cart-badge">{cartCount}</span>}
+          {onOpenWheel && (
+            <button
+              type="button"
+              className="nav-wheel-btn"
+              onClick={onOpenWheel}
+              title="Vòng Quay Lì Xì Tết 2027"
+            >
+              <Gift size={16} />
+              <span className="nav-wheel-label">Quay Lì Xì</span>
+              {remainingSpins > 0 && <span className="nav-wheel-badge">{remainingSpins}</span>}
+            </button>
+          )}
+
+          <button className="cart-trigger" onClick={onOpenCart} title="Giỏ hàng">
+            <ShoppingBag size={18} />
+            <span className="cart-trigger-label">Giỏ hàng</span>
+            <span className={`cart-count-pill ${cartCount > 0 ? 'has-items' : ''}`}>{cartCount}</span>
           </button>
 
           {user ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span
-                style={{
-                  fontSize: '0.86rem',
-                  fontWeight: 600,
-                  maxWidth: 130,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                title={user.email}
-              >
+            <div className="nav-user">
+              <span className="nav-user-avatar" aria-hidden="true">
+                {(user.full_name || user.email || 'U').charAt(0).toUpperCase()}
+              </span>
+              <span className="nav-user-name" title={user.email}>
                 {user.full_name}
               </span>
-              <button className="btn btn-ghost btn-icon" onClick={onLogout} title="Đăng xuất">
-                <LogOut size={17} />
+              <button className="btn btn-ghost btn-icon btn-sm" onClick={onLogout} title="Đăng xuất">
+                <LogOut size={16} />
               </button>
             </div>
           ) : (
-            <button className="btn btn-primary btn-sm" onClick={onOpenAuth}>
-              <User size={16} />
+            <button className="btn btn-primary btn-sm nav-login-btn" onClick={onOpenAuth}>
+              <User size={15} />
               <span>Đăng nhập</span>
             </button>
           )}
