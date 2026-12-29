@@ -1,10 +1,11 @@
 import React from 'react';
-import { X, Trash2, ShoppingBag, ArrowRight, Truck, Gift, Ticket } from 'lucide-react';
+import { X, Trash2, ShoppingBag, ArrowRight, Truck, Gift, Ticket, Lock } from 'lucide-react';
 import { formatVND } from '../utils/format';
 
 export default function CartDrawer({
   open,
   items,
+  user,
   onClose,
   onUpdateQty,
   onRemove,
@@ -132,9 +133,23 @@ export default function CartDrawer({
               <strong>{formatVND(subtotal)}</strong>
             </div>
             <button className="btn btn-primary drawer-checkout-btn" onClick={onCheckout}>
-              <span>Tiến hành đặt hàng</span>
-              <ArrowRight size={16} />
+              {user ? (
+                <>
+                  <span>Tiến hành đặt hàng</span>
+                  <ArrowRight size={16} />
+                </>
+              ) : (
+                <>
+                  <Lock size={15} />
+                  <span>Đăng nhập để đặt hàng</span>
+                </>
+              )}
             </button>
+            {!user && (
+              <p className="drawer-auth-note">
+                Cần đăng nhập hoặc đăng ký tài khoản NDTech để xác nhận đơn hàng &amp; tích điểm bảo hành.
+              </p>
+            )}
           </div>
         )}
       </aside>

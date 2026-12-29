@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const { pool } = require('../config/db');
-const { requireAuth, optionalAuth, requireAdmin } = require('../middleware/auth');
+const { requireAuth, requireAdmin } = require('../middleware/auth');
 const { ensurePromoSchema } = require('../config/initPromoTables');
 const { calculateVoucherDiscount } = require('./promo.routes');
 
@@ -46,10 +46,10 @@ function isStrictPositiveInt(value) {
   return Number.isInteger(num) && num >= 1;
 }
 
-async function attachOrderItems(orders) {
+async function attachOrderItems(orders, executor = pool) {
   if (orders.length === 0) return [];
   const ids = orders.map((o) => o.id);
-  const [items] = await pool.query(
+  const [items] = await executor.query(
     `SELECT oi.*, p.image_url
      FROM order_items oi
      LEFT JOIN products p ON p.id = oi.product_id
@@ -72,8 +72,8 @@ async function attachOrderItems(orders) {
   }));
 }
 
-// POST /api/orders (Guest hoặc User đã đăng nhập đều đặt hàng được)
-router.post('/', optionalAuth, async (req, res, next) => {
+// POST /api/orders (Bắt buộc đăng nhập tài khoản mới được đặt hàng)
+router.post('/', requireAuth, async (req, res, next) => {
   let conn;
   let inTransaction = false;
 
@@ -307,9 +307,11 @@ router.post('/', optionalAuth, async (req, res, next) => {
 
     await conn.commit();
     inTransaction = false;
+    conn.release();
+    conn = null;
 
     const [createdRows] = await pool.query('SELECT * FROM orders WHERE id = ?', [orderId]);
-    const [orderWithItems] = await attachOrderItems(createdRows);
+    const [orderWithItems] = await attachOrderItems(createdRows, pool);
 
     return res.status(201).json({
       message: 'Đặt hàng thành công!',
@@ -321,7 +323,10 @@ router.post('/', optionalAuth, async (req, res, next) => {
     }
     return next(err);
   } finally {
-    if (conn) conn.release();
+    if (conn) {
+      conn.release();
+      conn = null;
+    }
   }
 });
 
@@ -435,7 +440,9 @@ router.patch('/:id/status', requireAuth, requireAdmin, async (req, res, next) =>
     if (currentStatus === status) {
       await conn.commit();
       inTransaction = false;
-      const [sameOrder] = await attachOrderItems([existingOrder]);
+      conn.release();
+      conn = null;
+      const [sameOrder] = await attachOrderItems([existingOrder], pool);
       return res.json({
         message: 'Đơn hàng đã ở trạng thái này.',
         order: sameOrder,
@@ -478,9 +485,11 @@ router.patch('/:id/status', requireAuth, requireAdmin, async (req, res, next) =>
     await conn.query('UPDATE orders SET status = ? WHERE id = ?', [status, orderId]);
     await conn.commit();
     inTransaction = false;
+    conn.release();
+    conn = null;
 
     const [rows] = await pool.query('SELECT * FROM orders WHERE id = ?', [orderId]);
-    const [order] = await attachOrderItems(rows);
+    const [order] = await attachOrderItems(rows, pool);
     return res.json({
       message:
         status === 'cancelled'
@@ -494,7 +503,10 @@ router.patch('/:id/status', requireAuth, requireAdmin, async (req, res, next) =>
     }
     return next(err);
   } finally {
-    if (conn) conn.release();
+    if (conn) {
+      conn.release();
+      conn = null;
+    }
   }
 });
 

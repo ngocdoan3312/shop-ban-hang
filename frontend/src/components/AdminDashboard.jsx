@@ -1,5 +1,29 @@
 import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { Plus, Pencil, Trash2, X, Check, RotateCcw, Upload } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  X,
+  Check,
+  RotateCcw,
+  Upload,
+  Package,
+  ClipboardList,
+  Users,
+  UserCheck,
+  PackageCheck,
+  TrendingUp,
+  Search,
+  Download,
+  Eye,
+  MapPin,
+  Phone,
+  Mail,
+  Ticket,
+  ShoppingBag,
+  CalendarClock,
+  Loader2,
+} from 'lucide-react';
 import { api } from '../api';
 import {
   formatVND,
@@ -23,8 +47,97 @@ const EMPTY_FORM = {
   is_featured: false,
 };
 
-export default function AdminDashboard({ categories, onDataChanged, showToast }) {
-  const [tab, setTab] = useState('products');
+const CUSTOMER_SORT_OPTIONS = [
+  { value: 'spent_desc', label: 'Chi tiêu cao nhất' },
+  { value: 'orders_desc', label: 'Nhiều đơn nhất' },
+  { value: 'recent_desc', label: 'Mua gần nhất' },
+  { value: 'name_asc', label: 'Tên A → Z' },
+];
+
+// Chuẩn hóa nhẹ dữ liệu khách hàng để tương thích an toàn với phản hồi API
+function normalizeCustomer(c, idx) {
+  const addresses = Array.isArray(c.addresses)
+    ? c.addresses.filter(Boolean)
+    : Array.isArray(c.shipping_addresses)
+      ? c.shipping_addresses.filter(Boolean)
+      : c.latest_address || c.primary_address || c.shipping_address
+        ? [c.latest_address || c.primary_address || c.shipping_address]
+        : [];
+
+  const latestAddress =
+    c.latest_address || c.primary_address || c.shipping_address || addresses[0] || '';
+
+  const uniqueAddresses = Array.from(
+    new Set([latestAddress, ...addresses].map((a) => String(a || '').trim()).filter(Boolean))
+  );
+
+  const productsSummary = Array.isArray(c.products_summary)
+    ? c.products_summary
+    : Array.isArray(c.purchased_products)
+      ? c.purchased_products
+      : Array.isArray(c.products)
+        ? c.products
+        : [];
+
+  const orders = Array.isArray(c.orders) ? c.orders : [];
+
+  const isRegistered =
+    typeof c.is_registered === 'boolean'
+      ? c.is_registered
+      : c.account_type === 'registered' ||
+        c.account_type === 'member' ||
+        Boolean(c.user_id);
+
+  const orderCount = Number(
+    c.valid_order_count ??
+      c.valid_orders ??
+      c.order_count ??
+      c.total_orders ??
+      orders.filter((o) => o.status !== 'cancelled').length
+  );
+  const cancelledOrders = Number(
+    c.cancelled_order_count ??
+      c.cancelled_orders ??
+      c.cancelled_count ??
+      orders.filter((o) => o.status === 'cancelled').length
+  );
+  const totalItems = Number(
+    c.total_items ??
+      c.total_quantity ??
+      productsSummary.reduce((sum, p) => sum + Number(p.total_qty ?? p.quantity ?? p.total_quantity ?? 0), 0)
+  );
+  const totalSpent = Number(c.total_spent ?? c.total_revenue ?? 0);
+
+  return {
+    key: c.key || c.customer_key || c.id || c.user_id || c.phone || c.email || `customer_${idx}`,
+    name: c.name || c.full_name || c.customer_name || 'Khách hàng',
+    email: c.email || c.customer_email || '',
+    phone: c.phone || c.customer_phone || '',
+    isRegistered,
+    latestAddress,
+    addresses: uniqueAddresses,
+    orderCount,
+    cancelledOrders,
+    totalItems,
+    totalSpent,
+    lastOrderAt: c.last_order_at || c.latest_order_at || orders[0]?.created_at || '',
+    productsSummary: productsSummary.map((p, pIdx) => ({
+      key: p.product_id || p.id || `${p.product_name || p.name || 'sp'}_${pIdx}`,
+      name: p.product_name || p.name || 'Sản phẩm',
+      imageUrl: p.image_url || '/images/product-default.svg',
+      quantity: Number(p.total_qty ?? p.quantity ?? p.total_quantity ?? 0),
+      totalAmount: Number(
+        p.total_amount ??
+          p.total_spent ??
+          Number(p.unit_price || p.price || 0) * Number(p.total_qty ?? p.quantity ?? p.total_quantity ?? 0)
+      ),
+    })),
+    orders,
+  };
+}
+
+export default function AdminDashboard({ categories = [], onDataChanged, showToast }) {
+  const [tab, setTab] = useState('products'); // products | orders | customers
   const [stats, setStats] = useState(null);
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
@@ -46,12 +159,21 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
   const [saving, setSaving] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
 
+  // Tab Khách hàng
+  const [customers, setCustomers] = useState([]);
+  const [customerSummary, setCustomerSummary] = useState(null);
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerSort, setCustomerSort] = useState('spent_desc');
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
+
   const loadAll = useCallback(async () => {
     try {
       const [sRes, pRes, oRes] = await Promise.all([
-        api.getStats(),
-        api.getProducts({ limit: 200 }),
-        api.getAllOrders(orderFilter),
+        api.getAdminStats(),
+        api.getAdminProducts({ limit: 200 }),
+        api.getAdminOrders(orderFilter),
       ]);
       setStats(sRes.stats);
       setProducts(pRes.products || []);
@@ -61,9 +183,78 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
     }
   }, [orderFilter, showToast]);
 
+  const loadCustomers = useCallback(
+    async (searchValue = customerSearch, sortValue = customerSort) => {
+      setLoadingCustomers(true);
+      try {
+        const res = await api.getAdminCustomers({
+          search: searchValue.trim(),
+          sort: sortValue,
+        });
+        const list = (res.customers || []).map(normalizeCustomer);
+        setCustomers(list);
+        if (res.summary) {
+          setCustomerSummary({
+            total_customers: Number(res.summary.total_customers ?? list.length),
+            registered_customers: Number(
+              res.summary.registered_customers ??
+                res.summary.member_customers ??
+                list.filter((c) => c.isRegistered).length
+            ),
+            total_valid_orders: Number(
+              res.summary.total_valid_orders ??
+                res.summary.valid_orders ??
+                res.summary.total_orders ??
+                list.reduce((sum, c) => sum + c.orderCount, 0)
+            ),
+            total_revenue: Number(
+              res.summary.total_revenue ??
+                res.summary.total_spent ??
+                list.reduce((sum, c) => sum + c.totalSpent, 0)
+            ),
+          });
+        } else {
+          setCustomerSummary({
+            total_customers: list.length,
+            registered_customers: list.filter((c) => c.isRegistered).length,
+            total_valid_orders: list.reduce((sum, c) => sum + c.orderCount, 0),
+            total_revenue: list.reduce((sum, c) => sum + c.totalSpent, 0),
+          });
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        setLoadingCustomers(false);
+      }
+    },
+    [customerSearch, customerSort, showToast]
+  );
+
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Tải danh sách khách hàng (debounce nhẹ khi gõ tìm kiếm)
+  useEffect(() => {
+    const delay = customerSearch ? 220 : 0;
+    const timer = setTimeout(() => {
+      loadCustomers(customerSearch, customerSort);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [customerSearch, customerSort, loadCustomers]);
+
+  // Đóng modal bằng phím Escape
+  useEffect(() => {
+    if (!selectedCustomer && !modalOpen) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        if (selectedCustomer) setSelectedCustomer(null);
+        else if (modalOpen) setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedCustomer, modalOpen]);
 
   // Lọc danh sách sản phẩm trong bảng Admin
   const filteredProducts = useMemo(() => {
@@ -158,7 +349,7 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
     }
     setSavingRowId(product.id);
     try {
-      await api.updateProductPricing(product.id, {
+      await api.updateAdminProductPricing(product.id, {
         cost_price: Number(vals.cost_price || 0),
         price: Number(vals.price),
         stock: Math.max(0, Math.floor(Number(vals.stock || 0))),
@@ -166,7 +357,7 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
       resetDraft(product.id);
       showToast(`Đã cập nhật giá & tồn kho cho "${product.name}".`);
       await loadAll();
-      onDataChanged();
+      onDataChanged?.();
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -215,7 +406,7 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
     if (!file) return;
     setUploadingImage(true);
     try {
-      const res = await api.uploadProductImage(file);
+      const res = await api.uploadAdminProductImage(file);
       setForm((prev) => ({ ...prev, image_url: res.image_url }));
       showToast('Đã tải ảnh sản phẩm từ máy tính lên.');
     } catch (err) {
@@ -240,16 +431,16 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
         badge: form.badge.trim() || null,
       };
       if (editingId) {
-        await api.updateProduct(editingId, payload);
+        await api.updateAdminProduct(editingId, payload);
         resetDraft(editingId);
         showToast('Đã cập nhật sản phẩm.');
       } else {
-        await api.createProduct(payload);
+        await api.createAdminProduct(payload);
         showToast('Đã thêm sản phẩm mới.');
       }
       setModalOpen(false);
       await loadAll();
-      onDataChanged();
+      onDataChanged?.();
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -260,11 +451,11 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
   async function handleDeleteProduct(product) {
     if (!window.confirm(`Bạn có chắc muốn xóa "${product.name}"?`)) return;
     try {
-      await api.deleteProduct(product.id);
+      await api.deleteAdminProduct(product.id);
       resetDraft(product.id);
       showToast('Đã xóa sản phẩm.');
       await loadAll();
-      onDataChanged();
+      onDataChanged?.();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -272,11 +463,34 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
 
   async function handleStatusChange(orderId, newStatus) {
     try {
-      await api.updateOrderStatus(orderId, newStatus);
+      await api.updateAdminOrderStatus(orderId, newStatus);
       showToast('Đã cập nhật trạng thái đơn hàng.');
-      await loadAll();
+      await Promise.all([loadAll(), loadCustomers(customerSearch, customerSort)]);
     } catch (err) {
       showToast(err.message, true);
+    }
+  }
+
+  async function handleExportCustomersCsv() {
+    setExportingCsv(true);
+    try {
+      const { blob, filename } = await api.exportAdminCustomersCsv({
+        search: customerSearch.trim(),
+        sort: customerSort,
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      showToast(`Đã xuất file ${filename} thành công!`);
+    } catch (err) {
+      showToast(err.message || 'Không thể xuất file Excel (.csv).', true);
+    } finally {
+      setExportingCsv(false);
     }
   }
 
@@ -285,27 +499,58 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
   const formProfit = formPrice - formCost;
   const formMargin = formCost > 0 ? Math.round((formProfit / formCost) * 100) : 0;
 
+  const customerTabCount = customerSummary?.total_customers ?? customers.length;
+  const guestCustomerCount = Math.max(
+    0,
+    (customerSummary?.total_customers ?? customers.length) -
+      (customerSummary?.registered_customers ?? 0)
+  );
+
   return (
-    <section className="container page-section">
-      <div className="section-header">
-        <h1>Trang Quản trị cửa hàng</h1>
-        <div style={{ display: 'flex', gap: 10 }}>
+    <section className="container page-section admin-dashboard-section">
+      <div className="section-header admin-dashboard-header">
+        <div>
+          <span className="admin-section-eyebrow">BẢNG ĐIỀU KHIỂN · NDTECH</span>
+          <h1>Quản trị cửa hàng</h1>
+        </div>
+
+        <div className="admin-tabs" role="tablist" aria-label="Khu vực quản trị">
           <button
-            className={`btn btn-sm ${tab === 'products' ? 'btn-primary' : 'btn-secondary'}`}
+            role="tab"
+            aria-selected={tab === 'products'}
+            className={`admin-tab-btn ${tab === 'products' ? 'active' : ''}`}
             onClick={() => setTab('products')}
           >
-            Kho & Giá sản phẩm ({products.length})
+            <Package size={15} />
+            <span>Kho &amp; Giá sản phẩm</span>
+            <span className="admin-tab-count">{products.length}</span>
           </button>
+
           <button
-            className={`btn btn-sm ${tab === 'orders' ? 'btn-primary' : 'btn-secondary'}`}
+            role="tab"
+            aria-selected={tab === 'orders'}
+            className={`admin-tab-btn ${tab === 'orders' ? 'active' : ''}`}
             onClick={() => setTab('orders')}
           >
-            Đơn hàng ({stats?.total_orders ?? orders.length})
+            <ClipboardList size={15} />
+            <span>Đơn hàng</span>
+            <span className="admin-tab-count">{stats?.total_orders ?? orders.length}</span>
+          </button>
+
+          <button
+            role="tab"
+            aria-selected={tab === 'customers'}
+            className={`admin-tab-btn admin-tab-highlight ${tab === 'customers' ? 'active' : ''}`}
+            onClick={() => setTab('customers')}
+          >
+            <Users size={15} />
+            <span>Khách hàng</span>
+            <span className="admin-tab-count">{customerTabCount}</span>
           </button>
         </div>
       </div>
 
-      {stats && (
+      {stats && tab !== 'customers' && (
         <div className="stats-grid">
           <div className="stat-card">
             <span>Doanh thu đơn hàng</span>
@@ -615,7 +860,7 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
                   orders.map((order) => (
                     <tr key={order.id}>
                       <td>
-                        <strong>{order.order_code}</strong>
+                        <strong style={{ fontFamily: 'var(--font-mono)' }}>{order.order_code}</strong>
                         <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                           {formatDateTime(order.created_at)}
                         </div>
@@ -634,7 +879,9 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
                         ))}
                       </td>
                       <td>
-                        <strong style={{ color: 'var(--primary)' }}>{formatVND(order.total_amount)}</strong>
+                        <strong style={{ color: 'var(--primary)', fontFamily: 'var(--font-mono)' }}>
+                          {formatVND(order.total_amount)}
+                        </strong>
                       </td>
                       <td>
                         <select
@@ -658,6 +905,272 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
         </div>
       )}
 
+      {tab === 'customers' && (
+        <div className="customers-tab-panel">
+          <div className="stats-grid customer-stats-grid">
+            <div className="stat-card customer-stat-card">
+              <div className="customer-stat-head">
+                <span>Tổng khách hàng</span>
+                <span className="customer-stat-icon" aria-hidden="true">
+                  <Users size={16} />
+                </span>
+              </div>
+              <strong>
+                {Number(customerSummary?.total_customers ?? 0).toLocaleString('vi-VN')}
+              </strong>
+              <div className="stat-sub">Gồm cả thành viên &amp; khách đặt nhanh</div>
+            </div>
+
+            <div className="stat-card customer-stat-card">
+              <div className="customer-stat-head">
+                <span>Khách thành viên</span>
+                <span className="customer-stat-icon is-success" aria-hidden="true">
+                  <UserCheck size={16} />
+                </span>
+              </div>
+              <strong style={{ color: 'var(--success)' }}>
+                {Number(customerSummary?.registered_customers ?? 0).toLocaleString('vi-VN')}
+              </strong>
+              <div className="stat-sub">{guestCustomerCount} khách đặt nhanh chưa đăng ký</div>
+            </div>
+
+            <div className="stat-card customer-stat-card">
+              <div className="customer-stat-head">
+                <span>Đơn hàng hợp lệ</span>
+                <span className="customer-stat-icon is-indigo" aria-hidden="true">
+                  <PackageCheck size={16} />
+                </span>
+              </div>
+              <strong>
+                {Number(customerSummary?.total_valid_orders ?? 0).toLocaleString('vi-VN')} đơn
+              </strong>
+              <div className="stat-sub">Không tính đơn đã hủy</div>
+            </div>
+
+            <div className="stat-card customer-stat-card">
+              <div className="customer-stat-head">
+                <span>Tổng doanh thu khách hàng</span>
+                <span className="customer-stat-icon is-lacquer" aria-hidden="true">
+                  <TrendingUp size={16} />
+                </span>
+              </div>
+              <strong style={{ color: 'var(--lacquer)' }}>
+                {formatVND(customerSummary?.total_revenue ?? 0)}
+              </strong>
+              <div className="stat-sub">Tính trên các đơn hợp lệ</div>
+            </div>
+          </div>
+
+          <div className="card-box">
+            <div className="admin-toolbar customer-toolbar">
+              <div className="admin-filters customer-filters">
+                <div className="customer-search-wrap">
+                  <Search size={15} className="customer-search-icon" aria-hidden="true" />
+                  <input
+                    type="text"
+                    className="admin-search customer-search-input"
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    placeholder="Tìm theo tên, SĐT, email, địa chỉ, sản phẩm đã mua..."
+                  />
+                  {customerSearch && (
+                    <button
+                      type="button"
+                      className="customer-search-clear"
+                      onClick={() => setCustomerSearch('')}
+                      aria-label="Xóa từ khóa tìm kiếm khách hàng"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  className="sort-select"
+                  value={customerSort}
+                  onChange={(e) => setCustomerSort(e.target.value)}
+                  aria-label="Sắp xếp khách hàng"
+                >
+                  {CUSTOMER_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-sm customer-export-btn"
+                onClick={handleExportCustomersCsv}
+                disabled={exportingCsv}
+              >
+                {exportingCsv ? (
+                  <Loader2 size={15} className="admin-spin" />
+                ) : (
+                  <Download size={15} />
+                )}
+                <span>{exportingCsv ? 'Đang xuất...' : 'Xuất Excel (.csv)'}</span>
+              </button>
+            </div>
+
+            <div className="table-wrap">
+              <table className="customers-table">
+                <thead>
+                  <tr>
+                    <th>Khách hàng</th>
+                    <th>Số điện thoại</th>
+                    <th>Địa chỉ giao hàng</th>
+                    <th>Đơn &amp; SP</th>
+                    <th>Sản phẩm nổi bật</th>
+                    <th style={{ textAlign: 'right' }}>Tổng chi tiêu</th>
+                    <th>Mua gần nhất</th>
+                    <th style={{ textAlign: 'right' }}>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loadingCustomers ? (
+                    <tr>
+                      <td colSpan={8} className="customer-table-empty">
+                        <div className="customer-loading-inline">
+                          <Loader2 size={17} className="admin-spin" />
+                          <span>Đang tải danh sách khách hàng...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : customers.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="customer-table-empty">
+                        Không tìm thấy khách hàng nào phù hợp bộ lọc.
+                      </td>
+                    </tr>
+                  ) : (
+                    customers.map((c) => {
+                      const extraAddresses = Math.max(0, c.addresses.length - 1);
+                      const topProducts = c.productsSummary.slice(0, 2);
+                      const extraProducts = Math.max(0, c.productsSummary.length - topProducts.length);
+
+                      return (
+                        <tr key={c.key} className="customer-row">
+                          <td>
+                            <div className="customer-identity">
+                              <span
+                                className={`customer-avatar ${c.isRegistered ? 'is-member' : ''}`}
+                                aria-hidden="true"
+                              >
+                                {c.name.charAt(0).toUpperCase()}
+                              </span>
+                              <div className="customer-identity-meta">
+                                <button
+                                  type="button"
+                                  className="customer-name-btn"
+                                  onClick={() => setSelectedCustomer(c)}
+                                >
+                                  {c.name}
+                                </button>
+                                <div className="customer-sub-row">
+                                  <span
+                                    className={`customer-type-badge ${
+                                      c.isRegistered ? 'is-member' : 'is-guest'
+                                    }`}
+                                  >
+                                    {c.isRegistered ? 'Thành viên' : 'Đặt nhanh'}
+                                  </span>
+                                  {c.email && (
+                                    <span className="customer-email" title={c.email}>
+                                      {c.email}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+
+                          <td>
+                            <span className="customer-phone-mono">
+                              {c.phone || '—'}
+                            </span>
+                          </td>
+
+                          <td>
+                            <div className="customer-address-cell">
+                              <span className="customer-address-text" title={c.latestAddress}>
+                                {c.latestAddress || 'Chưa cập nhật'}
+                              </span>
+                              {extraAddresses > 0 && (
+                                <span className="customer-extra-pill">
+                                  +{extraAddresses} địa chỉ khác
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td>
+                            <div className="customer-orders-metric">
+                              <strong>
+                                {c.orderCount} đơn · {c.totalItems} SP
+                              </strong>
+                              {c.cancelledOrders > 0 && (
+                                <span className="customer-cancelled-note">
+                                  ({c.cancelledOrders} đơn hủy)
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td>
+                            {topProducts.length === 0 ? (
+                              <span className="text-muted-sm">Chưa có sản phẩm</span>
+                            ) : (
+                              <div className="customer-top-products">
+                                {topProducts.map((item) => (
+                                  <span key={item.key} className="customer-product-line" title={item.name}>
+                                    {item.name}
+                                  </span>
+                                ))}
+                                {extraProducts > 0 && (
+                                  <span className="customer-extra-pill">
+                                    +{extraProducts} SP khác
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
+                          <td style={{ textAlign: 'right' }}>
+                            <strong className="customer-spent-mono">
+                              {formatVND(c.totalSpent)}
+                            </strong>
+                          </td>
+
+                          <td>
+                            <span className="customer-date-cell">
+                              {c.lastOrderAt ? formatDateTime(c.lastOrderAt) : '—'}
+                            </span>
+                          </td>
+
+                          <td style={{ textAlign: 'right' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm customer-detail-btn"
+                              onClick={() => setSelectedCustomer(c)}
+                            >
+                              <Eye size={14} />
+                              <span>Xem chi tiết</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal thêm / sửa sản phẩm */}
       {modalOpen && (
         <div className="overlay" onClick={() => setModalOpen(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
@@ -795,7 +1308,8 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
                     <span>Lợi nhuận dự kiến mỗi sản phẩm:</span>
                     <strong className={formProfit >= 0 ? 'profit-positive' : 'profit-negative'}>
                       {formProfit >= 0 ? '+' : ''}
-                      {formatVND(formProfit)} {formCost > 0 ? `(${formMargin >= 0 ? '+' : ''}${formMargin}%)` : ''}
+                      {formatVND(formProfit)}{' '}
+                      {formCost > 0 ? `(${formMargin >= 0 ? '+' : ''}${formMargin}%)` : ''}
                     </strong>
                   </div>
                 )}
@@ -847,6 +1361,256 @@ export default function AdminDashboard({ categories, onDataChanged, showToast })
                   {saving ? 'Đang lưu...' : editingId ? 'Lưu thay đổi' : 'Tạo sản phẩm'}
                 </button>
               </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Chi tiết Khách hàng */}
+      {selectedCustomer && (
+        <div className="overlay" onClick={() => setSelectedCustomer(null)}>
+          <div
+            className="modal customer-detail-modal"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Chi tiết khách hàng ${selectedCustomer.name}`}
+          >
+            <div className="modal-header customer-detail-header">
+              <div className="customer-detail-title-group">
+                <span
+                  className={`customer-avatar customer-avatar-lg ${
+                    selectedCustomer.isRegistered ? 'is-member' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {selectedCustomer.name.charAt(0).toUpperCase()}
+                </span>
+                <div>
+                  <div className="customer-detail-name-row">
+                    <h2>{selectedCustomer.name}</h2>
+                    <span
+                      className={`customer-type-badge ${
+                        selectedCustomer.isRegistered ? 'is-member' : 'is-guest'
+                      }`}
+                    >
+                      {selectedCustomer.isRegistered ? 'Thành viên' : 'Đặt nhanh'}
+                    </span>
+                  </div>
+                  <p className="customer-detail-sub">
+                    Hồ sơ mua hàng chi tiết tại hệ thống NDTech
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                onClick={() => setSelectedCustomer(null)}
+                aria-label="Đóng chi tiết khách hàng"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="modal-body customer-detail-body">
+              {/* Khối thông tin liên hệ & chỉ số */}
+              <div className="customer-info-grid">
+                <div className="customer-info-panel">
+                  <h3>Thông tin liên hệ</h3>
+                  <div className="customer-info-list">
+                    <div className="customer-info-item">
+                      <Phone size={15} />
+                      <span>Số điện thoại:</span>
+                      <strong className="customer-phone-mono">
+                        {selectedCustomer.phone || 'Chưa cung cấp'}
+                      </strong>
+                    </div>
+                    <div className="customer-info-item">
+                      <Mail size={15} />
+                      <span>Email:</span>
+                      <strong>{selectedCustomer.email || 'Chưa cung cấp'}</strong>
+                    </div>
+                    <div className="customer-info-item">
+                      <CalendarClock size={15} />
+                      <span>Mua gần nhất:</span>
+                      <strong>
+                        {selectedCustomer.lastOrderAt
+                          ? formatDateTime(selectedCustomer.lastOrderAt)
+                          : 'Chưa có đơn'}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <div className="customer-addresses-box">
+                    <div className="customer-addresses-title">
+                      <MapPin size={14} />
+                      <span>
+                        Địa chỉ giao hàng đã dùng ({selectedCustomer.addresses.length})
+                      </span>
+                    </div>
+                    {selectedCustomer.addresses.length === 0 ? (
+                      <p className="text-muted-sm">Chưa có địa chỉ giao hàng.</p>
+                    ) : (
+                      <ul className="customer-address-list">
+                        {selectedCustomer.addresses.map((addr, i) => (
+                          <li key={i}>{addr}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+
+                <div className="customer-kpi-panel">
+                  <div className="customer-kpi-item">
+                    <span>Tổng chi tiêu hợp lệ</span>
+                    <strong className="customer-kpi-revenue">
+                      {formatVND(selectedCustomer.totalSpent)}
+                    </strong>
+                  </div>
+                  <div className="customer-kpi-row">
+                    <div className="customer-kpi-mini">
+                      <span>Đơn hợp lệ</span>
+                      <strong>{selectedCustomer.orderCount} đơn</strong>
+                    </div>
+                    <div className="customer-kpi-mini">
+                      <span>Sản phẩm đã mua</span>
+                      <strong>{selectedCustomer.totalItems} SP</strong>
+                    </div>
+                  </div>
+                  {selectedCustomer.cancelledOrders > 0 && (
+                    <div className="customer-kpi-cancelled">
+                      Có {selectedCustomer.cancelledOrders} đơn đã hủy (không tính vào doanh thu)
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Khối Tổng hợp sản phẩm đã mua */}
+              <div className="customer-block">
+                <div className="customer-block-head">
+                  <ShoppingBag size={16} />
+                  <h3>Tổng hợp sản phẩm đã mua</h3>
+                  <span className="customer-block-count">
+                    {selectedCustomer.productsSummary.length} dòng sản phẩm
+                  </span>
+                </div>
+
+                {selectedCustomer.productsSummary.length === 0 ? (
+                  <div className="customer-block-empty">Khách hàng chưa có sản phẩm nào trong đơn hợp lệ.</div>
+                ) : (
+                  <div className="customer-products-grid">
+                    {selectedCustomer.productsSummary.map((prod) => (
+                      <div key={prod.key} className="customer-product-card">
+                        <div className="customer-product-thumb">
+                          <img src={prod.imageUrl} alt={prod.name} />
+                        </div>
+                        <div className="customer-product-meta">
+                          <strong>{prod.name}</strong>
+                          <div className="customer-product-nums">
+                            <span className="customer-qty-pill">SL: ×{prod.quantity}</span>
+                            <span className="customer-prod-amount">{formatVND(prod.totalAmount)}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Khối Lịch sử từng đơn hàng */}
+              <div className="customer-block">
+                <div className="customer-block-head">
+                  <ClipboardList size={16} />
+                  <h3>Lịch sử từng đơn hàng</h3>
+                  <span className="customer-block-count">
+                    {selectedCustomer.orders.length} đơn
+                  </span>
+                </div>
+
+                {selectedCustomer.orders.length === 0 ? (
+                  <div className="customer-block-empty">Chưa có lịch sử đơn hàng chi tiết.</div>
+                ) : (
+                  <div className="customer-orders-list">
+                    {selectedCustomer.orders.map((ord) => {
+                      const statusInfo = ORDER_STATUS_MAP[ord.status] || {
+                        label: ord.status || 'Không rõ',
+                        className: 'badge-amber',
+                      };
+                      const items = Array.isArray(ord.items) ? ord.items : [];
+
+                      return (
+                        <div key={ord.id || ord.order_code} className="customer-order-card">
+                          <div className="customer-order-head">
+                            <div className="customer-order-code-wrap">
+                              <strong className="customer-order-code">
+                                {ord.order_code || `#${ord.id}`}
+                              </strong>
+                              <span className="customer-order-date">
+                                {formatDateTime(ord.created_at)}
+                              </span>
+                            </div>
+                            <span className={`badge ${statusInfo.className}`}>
+                              {statusInfo.label}
+                            </span>
+                          </div>
+
+                          <div className="customer-order-meta">
+                            {ord.shipping_address && (
+                              <span className="customer-order-addr">
+                                <MapPin size={13} />
+                                <span>{ord.shipping_address}</span>
+                              </span>
+                            )}
+                            {ord.voucher_code && (
+                              <span className="customer-order-voucher">
+                                <Ticket size={13} />
+                                <span>
+                                  {ord.voucher_code}
+                                  {Number(ord.discount_amount || 0) > 0
+                                    ? ` (−${formatVND(ord.discount_amount)})`
+                                    : ''}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
+                          {items.length > 0 && (
+                            <div className="customer-order-items">
+                              {items.map((item, idx) => {
+                                const qty = Number(item.quantity || 0);
+                                const lineTotal = Number(
+                                  item.subtotal ??
+                                    item.line_total ??
+                                    Number(item.unit_price || item.price || 0) * qty
+                                );
+                                return (
+                                  <div
+                                    key={item.id || `${item.product_name}_${idx}`}
+                                    className="customer-order-item-row"
+                                  >
+                                    <span className="customer-order-item-name">
+                                      {item.product_name || item.name}{' '}
+                                      <em>× {qty}</em>
+                                    </span>
+                                    <strong className="customer-order-item-total">
+                                      {formatVND(lineTotal)}
+                                    </strong>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div className="customer-order-footer">
+                            <span>Tổng đơn hàng</span>
+                            <strong>{formatVND(ord.total_amount)}</strong>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>

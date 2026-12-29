@@ -151,6 +151,38 @@ async function runLocalSuite() {
     status: badLogin.status,
   });
 
+  // 6b. Order security test (chưa đăng nhập không được đặt hàng -> phải trả 401)
+  const guestOrder = await timedFetch(`${BACKEND_URL}/api/orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      customer_name: 'Khach Chua Dang Nhap',
+      customer_phone: '0901234567',
+      shipping_address: 'Quan 1, TP.HCM',
+      items: [{ product_id: prodList[0]?.id || 25, quantity: 1 }],
+    }),
+  });
+  checks.push({
+    id: 'order_reject_unauthenticated',
+    pass: guestOrder.status === 401,
+    status: guestOrder.status,
+  });
+
+  // 6c. Admin security tests (chưa đăng nhập không được gọi /api/admin/customers -> 401)
+  const adminCustNoAuth = await timedFetch(`${BACKEND_URL}/api/admin/customers`);
+  checks.push({
+    id: 'admin_customers_reject_unauth',
+    pass: adminCustNoAuth.status === 401,
+    status: adminCustNoAuth.status,
+  });
+
+  const adminExportNoAuth = await timedFetch(`${BACKEND_URL}/api/admin/customers/export`);
+  checks.push({
+    id: 'admin_export_reject_unauth',
+    pass: adminExportNoAuth.status === 401,
+    status: adminExportNoAuth.status,
+  });
+
   // 7. Chatbot Em Thảo — Status
   const chatStatus = await timedFetch(`${BACKEND_URL}/api/chat/status`);
   checks.push({

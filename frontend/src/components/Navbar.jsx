@@ -3,7 +3,6 @@ import {
   Search,
   ShoppingBag,
   User,
-  ShieldCheck,
   Package,
   LogOut,
   X,
@@ -72,16 +71,6 @@ export default function Navbar({
             <button className="btn btn-secondary btn-sm" onClick={() => onNavigate('shop')}>
               <span>Cửa hàng</span>
               <ArrowUpRight size={14} />
-            </button>
-          )}
-
-          {user?.role === 'admin' && (
-            <button
-              className={`btn btn-sm ${activeView === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => onNavigate('admin')}
-            >
-              <ShieldCheck size={15} />
-              <span>Quản trị</span>
             </button>
           )}
 

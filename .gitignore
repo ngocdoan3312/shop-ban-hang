@@ -18,3 +18,4 @@ Thumbs.db
 # Generated QA prompt snapshots
 scripts/gpt-test-prompt.txt
 scripts/ai-team-prompt.txt
+scripts/loadtest-100-report.json

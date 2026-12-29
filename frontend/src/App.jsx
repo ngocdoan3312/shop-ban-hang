@@ -33,7 +33,7 @@ import CartDrawer from './components/CartDrawer';
 import CheckoutModal from './components/CheckoutModal';
 import AuthModal from './components/AuthModal';
 import MyOrdersView from './components/MyOrdersView';
-import AdminDashboard from './components/AdminDashboard';
+import AdminPortal from './components/AdminPortal';
 import ThaoChatbot from './components/ThaoChatbot';
 import TetPetals from './components/TetPetals';
 import LuckyWheelModal from './components/LuckyWheelModal';
@@ -136,8 +136,35 @@ function getCategoryIcon(name = '') {
   return LayoutGrid;
 }
 
+function checkIsAdminRoute() {
+  if (typeof window === 'undefined') return false;
+  const pathname = window.location.pathname || '/';
+  return pathname === '/quan-tri' || pathname.startsWith('/quan-tri/');
+}
+
 export default function App() {
-  const [activeView, setActiveView] = useState('shop'); // shop | orders | admin
+  const [isAdminRoute, setIsAdminRoute] = useState(checkIsAdminRoute);
+
+  useEffect(() => {
+    const onPopState = () => setIsAdminRoute(checkIsAdminRoute());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateToStore = useCallback(() => {
+    window.history.pushState({}, '', '/');
+    setIsAdminRoute(false);
+  }, []);
+
+  if (isAdminRoute) {
+    return <AdminPortal onNavigateStore={navigateToStore} />;
+  }
+
+  return <StorefrontApp />;
+}
+
+function StorefrontApp() {
+  const [activeView, setActiveView] = useState('shop'); // shop | orders
   const [user, setUser] = useState(null);
   const [categories, setCategories] = useState([]);
   const [products, setProducts] = useState([]);
@@ -152,6 +179,8 @@ export default function App() {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
+  const [authNotice, setAuthNotice] = useState('');
+  const [pendingCheckout, setPendingCheckout] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [toast, setToast] = useState(null);
 
@@ -336,7 +365,7 @@ export default function App() {
   async function handleAuthSuccess(loggedInUser) {
     setUser(loggedInUser);
     showToast(`Chào mừng ${loggedInUser.full_name}!`);
-    const guestCart = loadGuestCart();
+    const guestCart = cartItems.length ? cartItems : loadGuestCart();
     try {
       const res = guestCart.length
         ? await api.syncCart(guestCart.map((i) => ({ product_id: i.product_id, quantity: i.quantity })))
@@ -346,6 +375,29 @@ export default function App() {
     } catch {
       // ignore sync error
     }
+    setAuthNotice('');
+    if (pendingCheckout) {
+      setPendingCheckout(false);
+      setCheckoutOpen(true);
+    }
+  }
+
+  function requireLoginForCheckout() {
+    setCartOpen(false);
+    setCheckoutOpen(false);
+    setPendingCheckout(true);
+    setAuthNotice('Vui lòng đăng nhập hoặc đăng ký tài khoản NDTech để tiến hành đặt hàng.');
+    setAuthOpen(true);
+    showToast('Vui lòng đăng nhập tài khoản để đặt hàng.');
+  }
+
+  function handleRequestCheckout() {
+    if (!user) {
+      requireLoginForCheckout();
+      return;
+    }
+    setCartOpen(false);
+    setCheckoutOpen(true);
   }
 
   function handleLogout() {
@@ -396,6 +448,10 @@ export default function App() {
 
   async function handleBuyNow(product, quantity = 1) {
     await handleAddToCart(product, quantity);
+    if (!user) {
+      requireLoginForCheckout();
+      return;
+    }
     setCheckoutOpen(true);
   }
 
@@ -642,14 +698,6 @@ export default function App() {
 
       <main style={{ flex: 1 }}>
         {activeView === 'orders' && user && <MyOrdersView />}
-
-        {activeView === 'admin' && user?.role === 'admin' && (
-          <AdminDashboard
-            categories={categories}
-            onDataChanged={fetchProducts}
-            showToast={showToast}
-          />
-        )}
 
         {activeView === 'shop' && (
           <div className="container">
@@ -1199,7 +1247,7 @@ export default function App() {
                       key={product.id}
                       product={product}
                       index={index}
-                      isAdmin={user?.role === 'admin'}
+                      isAdmin={false}
                       onSelect={setSelectedProduct}
                       onAddToCart={handleAddToCart}
                     />
@@ -1329,7 +1377,7 @@ export default function App() {
 
       <ProductDetailModal
         product={selectedProduct}
-        isAdmin={user?.role === 'admin'}
+        isAdmin={false}
         onClose={() => setSelectedProduct(null)}
         onAddToCart={handleAddToCart}
         onBuyNow={handleBuyNow}
@@ -1338,13 +1386,11 @@ export default function App() {
       <CartDrawer
         open={cartOpen}
         items={cartItems}
+        user={user}
         onClose={() => setCartOpen(false)}
         onUpdateQty={handleUpdateCartQty}
         onRemove={handleRemoveCartItem}
-        onCheckout={() => {
-          setCartOpen(false);
-          setCheckoutOpen(true);
-        }}
+        onCheckout={handleRequestCheckout}
         activeVoucherCode={activeVoucherCode}
         onOpenWheel={() => {
           setCartOpen(false);
@@ -1357,6 +1403,7 @@ export default function App() {
         items={cartItems}
         user={user}
         onClose={() => setCheckoutOpen(false)}
+        onRequireAuth={requireLoginForCheckout}
         onOrderSuccess={handleOrderSuccess}
         activeVoucherCode={activeVoucherCode}
         onVoucherApplied={setActiveVoucherCode}
@@ -1376,7 +1423,12 @@ export default function App() {
 
       <AuthModal
         open={authOpen}
-        onClose={() => setAuthOpen(false)}
+        notice={authNotice}
+        onClose={() => {
+          setAuthOpen(false);
+          setAuthNotice('');
+          setPendingCheckout(false);
+        }}
         onAuthSuccess={handleAuthSuccess}
       />
 

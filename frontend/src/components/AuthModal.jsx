@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { api, setToken } from '../api';
 
-export default function AuthModal({ open, onClose, onAuthSuccess }) {
+export default function AuthModal({ open, onClose, onAuthSuccess, notice = '' }) {
   const [mode, setMode] = useState('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -33,16 +33,11 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
     }
   }
 
-  function fillDemo(type) {
+  function fillCustomerDemo() {
     setMode('login');
     setError('');
-    if (type === 'admin') {
-      setEmail('admin@auratech.vn');
-      setPassword('Admin@123');
-    } else {
-      setEmail('khach@auratech.vn');
-      setPassword('Khach@123');
-    }
+    setEmail('khach@auratech.vn');
+    setPassword('Khach@123');
   }
 
   return (
@@ -56,6 +51,7 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
         </div>
 
         <div className="modal-body">
+          {notice && <div className="auth-notice-banner">{notice}</div>}
           <div style={{ display: 'flex', gap: 8, marginBottom: 18 }}>
             <button
               type="button"
@@ -159,15 +155,15 @@ export default function AuthModal({ open, onClose, onAuthSuccess }) {
               color: 'var(--text-muted)',
             }}
           >
-            <div style={{ marginBottom: 8, fontWeight: 600 }}>Tài khoản dùng thử nhanh:</div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-secondary btn-sm" style={{ flex: 1 }} onClick={() => fillDemo('admin')}>
-                Điền Admin
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" style={{ flex: 1 }} onClick={() => fillDemo('customer')}>
-                Điền Khách hàng
-              </button>
-            </div>
+            <div style={{ marginBottom: 8, fontWeight: 600 }}>Trải nghiệm nhanh:</div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ width: '100%' }}
+              onClick={fillCustomerDemo}
+            >
+              Điền tài khoản khách mẫu
+            </button>
           </div>
         </div>
       </div>

@@ -12,6 +12,7 @@ const cartRoutes = require('./routes/cart.routes');
 const orderRoutes = require('./routes/order.routes');
 const chatRoutes = require('./routes/chat.routes');
 const promoRoutes = require('./routes/promo.routes');
+const adminRoutes = require('./routes/admin.routes');
 
 const app = express();
 
@@ -58,6 +59,7 @@ app.use('/api/cart', cartRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/promo', promoRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Phục vụ bản build của Frontend nếu đã build (`frontend/dist`)
 const frontendDist = path.resolve(__dirname, '../../frontend/dist');

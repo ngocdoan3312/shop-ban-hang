@@ -18,6 +18,7 @@ export default function CheckoutModal({
   items,
   user,
   onClose,
+  onRequireAuth,
   onOrderSuccess,
   activeVoucherCode,
   onVoucherApplied,
@@ -151,6 +152,12 @@ export default function CheckoutModal({
   async function handleSubmit(e) {
     e.preventDefault();
     setError('');
+
+    if (!user) {
+      onClose();
+      onRequireAuth?.();
+      return;
+    }
 
     if (items.length === 0) {
       setError('Giỏ hàng đang trống. Vui lòng thêm sản phẩm trước khi đặt hàng.');
